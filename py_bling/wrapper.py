@@ -69,8 +69,6 @@ class auth():
         self.client_secret = client_secret
         self.base_url = "https://api.bling.com.br/Api/v3"
         self.print_error = print_error
-        self.refresh_token = None
-        self.token_expires_at = None
 
     def gerar_url_autorizacao(self, state=None):
         """
@@ -143,15 +141,7 @@ class auth():
 
             if response.status_code == 200:
                 token_data = response.json()
-                
-                # Armazenar tokens na instância
-                self.access_token = token_data.get('access_token')
-                self.refresh_token = token_data.get('refresh_token')
-                
-                # Calcular quando o token expira
-                expires_in = token_data.get('expires_in', 21600)  # Padrão 6 horas
-                self.token_expires_at = time() + expires_in
-                
+            
                 return token_data
             else:
                 error_data = response.json() if response.text else {"error": "Erro desconhecido"}
@@ -180,9 +170,8 @@ class auth():
             if 'access_token' in novos_tokens:
                 print("Token renovado com sucesso!")
         """
-        token_para_usar = refresh_token or self.refresh_token
         
-        if not token_para_usar:
+        if not refresh_token:
             raise ValueError("refresh_token é obrigatório")
             
         if not self.client_id or not self.client_secret:
@@ -200,7 +189,7 @@ class auth():
 
         data = {
             'grant_type': 'refresh_token',
-            'refresh_token': token_para_usar
+            'refresh_token': refresh_token
         }
 
         try:
@@ -212,14 +201,6 @@ class auth():
 
             if response.status_code == 200:
                 token_data = response.json()
-                
-                # Atualizar tokens na instância
-                self.access_token = token_data.get('access_token')
-                self.refresh_token = token_data.get('refresh_token')
-                
-                # Calcular quando o token expira
-                expires_in = token_data.get('expires_in', 21600)  # Padrão 6 horas
-                self.token_expires_at = time() + expires_in
                 
                 return token_data
             else:
@@ -293,12 +274,6 @@ class auth():
             )
 
             if response.status_code == 200:
-                # Limpar tokens da instância se foi revogado o token atual
-                if token_para_revogar == self.access_token:
-                    self.access_token = None
-                    self.token_expires_at = None
-                    if revoke_action in ["logout", "uninstall"]:
-                        self.refresh_token = None
                 return True
             else:
                 if self.print_error:
@@ -311,46 +286,8 @@ class auth():
                 print(f"Erro na requisição de revogação: {str(e)}")
             return False
 
-    def token_ainda_valido(self, margem_segundos=300):
-        """
-        Verifica se o access token ainda é válido.
-        
-        Args:
-            margem_segundos (int): Margem de segurança em segundos (padrão: 5 minutos)
-            
-        Returns:
-            bool: True se token ainda é válido, False caso contrário
-        """
-        if not self.access_token or not self.token_expires_at:
-            return False
-        
-        return time() < (self.token_expires_at - margem_segundos)
-
-    def renovar_automaticamente_se_necessario(self):
-        """
-        Renova automaticamente o access token se estiver próximo do vencimento.
-        
-        Returns:
-            bool: True se não foi necessário renovar ou se renovação foi bem-sucedida
-        """
-        if self.token_ainda_valido():
-            return True
-            
-        if not self.refresh_token:
-            if self.print_error:
-                print("Token expirado e nenhum refresh_token disponível")
-            return False
-            
-        resultado = self.renovar_access_token()
-        return 'access_token' in resultado
-
     @rate_limiter
     def request(self, method="GET", url="", headers=None, params=None, data=None):
-        
-        # Tentar renovar token automaticamente se necessário
-        if not self.renovar_automaticamente_se_necessario():
-            if self.print_error:
-                print("Token expirado e não foi possível renovar automaticamente")
 
         req_params = params if params != None else {}
         req_headers = headers if headers != None else {}
