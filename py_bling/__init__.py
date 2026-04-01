@@ -1,1 +1,1 @@
-from .wrapper import auth, produtos
+from .wrapper import auth, produtos, nfe

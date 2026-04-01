@@ -1,67 +1,18 @@
 import json
+import threading
 from time import sleep, time
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 from collections import deque
 import requests
 import base64
 import urllib.parse
 
-# Estrutura para controlar rate limiting
-rate_limit_data = {
-    'requests_per_second': deque(maxlen=3),  # Últimas 3 requisições
-    'daily_requests': 0,  # Contador diário
-    'current_date': date.today()  # Data atual para reset diário
-}
-
-def rate_limiter(func):
-    """Rate limiter decorator to handle API rate limits: 3 requests/second and 120,000 requests/day."""
-    def wrapper(*args, **kwargs):
-        global rate_limit_data
-        
-        current_time = time()
-        today = date.today()
-        
-        # Reset contador diário se mudou o dia
-        if rate_limit_data['current_date'] != today:
-            rate_limit_data['daily_requests'] = 0
-            rate_limit_data['current_date'] = today
-        
-        # Verificar limite diário (120.000 requisições por dia)
-        if rate_limit_data['daily_requests'] >= 120000:
-            # Calcular tempo até meia-noite para reset
-            tomorrow = datetime.combine(today + timedelta(days=1), datetime.min.time())
-            sleep_time = (tomorrow - datetime.now()).total_seconds()
-            print(f"Limite diário de 120.000 requisições atingido. Aguardando {sleep_time:.0f} segundos até o reset.")
-            sleep(sleep_time)
-            # Reset após o sleep
-            rate_limit_data['daily_requests'] = 0
-            rate_limit_data['current_date'] = date.today()
-        
-        # Verificar limite por segundo (3 requisições por segundo)
-        requests_queue = rate_limit_data['requests_per_second']
-        
-        # Remove requisições antigas (mais de 1 segundo)
-        while requests_queue and current_time - requests_queue[0] > 1.0:
-            requests_queue.popleft()
-        
-        # Se já temos 3 requisições no último segundo, aguardar
-        if len(requests_queue) >= 3:
-            # Calcular quanto tempo aguardar
-            oldest_request = requests_queue[0]
-            sleep_time = 1.0 - (current_time - oldest_request)
-            if sleep_time > 0:
-                sleep(sleep_time)
-                current_time = time()
-        
-        # Registrar a nova requisição
-        rate_limit_data['requests_per_second'].append(current_time)
-        rate_limit_data['daily_requests'] += 1
-        
-        return func(*args, **kwargs)
-    return wrapper
-
 
 class auth():
+
+    # Limites oficiais Bling: 3 req/s e 120.000 req/dia por conta
+    _RATE_LIMIT_PER_SECOND = 3
+    _RATE_LIMIT_DAILY = 120_000
 
     def __init__(self, access_token="", client_id="", client_secret="", print_error=True):
         self.access_token = access_token
@@ -69,6 +20,46 @@ class auth():
         self.client_secret = client_secret
         self.base_url = "https://api.bling.com.br/Api/v3"
         self.print_error = print_error
+        # Rate limiter Thread-safe por instância (limite é por conta Bling)
+        self._rl_lock = threading.Lock()
+        self._rl_second_ts: deque = deque()  # timestamps das req. no último segundo
+        self._rl_daily_count = 0
+        self._rl_daily_date = date.today()
+
+    def _rl_acquire(self):
+        """Garante respeito aos limites de 3 req/s e 120k req/dia. Thread-safe."""
+        with self._rl_lock:
+            now = time()
+            today = date.today()
+
+            # Reset contador diário se a data mudou
+            if self._rl_daily_date != today:
+                self._rl_daily_count = 0
+                self._rl_daily_date = today
+
+            # Limite diário atingido — não tem sentido continuar esperando
+            if self._rl_daily_count >= self._RATE_LIMIT_DAILY:
+                raise Exception(
+                    f"Limite diário de {self._RATE_LIMIT_DAILY} requisições da API Bling atingido. "
+                    "Tente novamente amanhã."
+                )
+
+            # Remove timestamps com mais de 1s da janela deslizante
+            while self._rl_second_ts and now - self._rl_second_ts[0] > 1.0:
+                self._rl_second_ts.popleft()
+
+            # Se já há 3 req no último segundo, espera o tempo necessário
+            if len(self._rl_second_ts) >= self._RATE_LIMIT_PER_SECOND:
+                wait = 1.0 - (now - self._rl_second_ts[0])
+                if wait > 0:
+                    sleep(wait)
+                now = time()
+                # Limpa novamente após o sleep
+                while self._rl_second_ts and now - self._rl_second_ts[0] > 1.0:
+                    self._rl_second_ts.popleft()
+
+            self._rl_second_ts.append(now)
+            self._rl_daily_count += 1
 
     def gerar_url_autorizacao(self, state=None):
         """
@@ -286,7 +277,6 @@ class auth():
                 print(f"Erro na requisição de revogação: {str(e)}")
             return False
 
-    @rate_limiter
     def request(self, method="GET", url="", headers=None, params=None, data=None):
 
         req_params = params if params != None else {}
@@ -301,6 +291,7 @@ class auth():
                 req_headers['Authorization'] = f'Bearer {self.access_token}'
 
         while True:
+            self._rl_acquire()
 
             match method:
                 case "GET":
@@ -318,7 +309,20 @@ class auth():
 
             if response.status_code == 200 or response.status_code == 201:
                 return response
-            elif response.status_code != 429:
+            elif response.status_code == 429:
+                # Distingue limite por segundo (recuperável) de limite diário (fatal)
+                try:
+                    period = response.json().get("error", {}).get("period", "second")
+                except Exception:
+                    period = "second"
+                if period == "day":
+                    raise Exception(
+                        f"Limite diário de {self._RATE_LIMIT_DAILY} requisições da API Bling atingido. "
+                        "Tente novamente amanhã."
+                    )
+                # Limite por segundo: aguarda 1s e retenta (o _rl_acquire fará o ajuste fino)
+                sleep(1)
+            else:
                 if self.print_error:
                     try:
                         response_json = response.json()
@@ -340,8 +344,6 @@ Resposta JSON: {json_content}""")
                     return None
                 else:
                     break
-            else:
-                sleep(10)
 
 class produtos(auth):
 
@@ -570,3 +572,86 @@ class produtos(auth):
             return response.json()
         else:
             return {}
+
+
+class nfe(auth):
+    """Operações de Nota Fiscal Eletrônica (NF-e) na API Bling v3.
+
+    Limites respeitados automaticamente pelo rate limiter da classe auth:
+    - 3 requisições por segundo por conta
+    - 120.000 requisições por dia por conta
+    """
+
+    _SITUACOES_COM_XML = {2, 5, 6, 9}  # Cancelada, Autorizada, Emitida DANFE, Denegada
+
+    def listar(self, date_start, date_end, tipo=1, all_pages=True, limite=100, **kwargs):
+        """Lista NF-e no período informado.
+
+        Args:
+            date_start (date | str): Data inicial (YYYY-MM-DD ou objeto date).
+            date_end   (date | str): Data final   (YYYY-MM-DD ou objeto date).
+            tipo       (int):  1=Saída (padrão), 2=Entrada.
+            all_pages  (bool): Se True percorre todas as páginas automaticamente.
+            limite     (int):  Registros por página (máx. 100).
+            **kwargs:  Parâmetros extras repassados à query string (ex.: situacao=5).
+
+        Returns:
+            list[dict]: Lista de resumos de NF-e.
+        """
+        if not self.access_token:
+            print("Token inválido")
+            return []
+
+        # Aceita tanto datetime.date quanto string YYYY-MM-DD
+        fmt = lambda d: d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)
+
+        url = self.base_url + "/nfe"
+        page = 1
+        results = []
+
+        while True:
+            params = {
+                "pagina": page,
+                "limite": limite,
+                "tipo": tipo,
+                "dataEmissaoInicial": fmt(date_start),
+                "dataEmissaoFinal": fmt(date_end),
+            }
+            params.update(kwargs)
+
+            response = self.request("GET", url=url, params=params)
+            if not response:
+                break
+
+            body = response.json()
+            data = body.get("data", [])
+            if data:
+                results.extend(data)
+
+            if not all_pages or len(data) < limite:
+                break
+            page += 1
+
+        return results
+
+    def obter(self, nfe_id):
+        """Retorna os detalhes completos de uma NF-e, incluindo a URL do XML.
+
+        Args:
+            nfe_id (int | str): ID da NF-e no Bling.
+
+        Returns:
+            dict: Dados completos da NF-e (campo ``data`` da resposta).
+                  Contém ``xml`` com a URL para download do arquivo XML.
+                  Retorna {} em caso de erro.
+        """
+        if not self.access_token:
+            print("Token inválido")
+            return {}
+
+        url = self.base_url + f"/nfe/{nfe_id}"
+        response = self.request("GET", url=url)
+
+        if response:
+            return response.json().get("data", {})
+        return {}
