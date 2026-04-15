@@ -602,8 +602,16 @@ class nfe(auth):
             print("Token inválido")
             return []
 
-        # Aceita tanto datetime.date quanto string YYYY-MM-DD
-        fmt = lambda d: d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)
+        # Aceita datetime, date ou string YYYY-MM-DD / YYYY-MM-DD HH:MM:SS
+        def fmt(d, default_time="00:00:00"):
+            if isinstance(d, datetime):
+                return d.strftime("%Y-%m-%d %H:%M:%S")
+            if isinstance(d, date):
+                return f"{d.strftime('%Y-%m-%d')} {default_time}"
+            s = str(d)
+            if len(s) == 10:  # apenas YYYY-MM-DD
+                return f"{s} {default_time}"
+            return s
 
         url = self.base_url + "/nfe"
         page = 1
@@ -614,8 +622,8 @@ class nfe(auth):
                 "pagina": page,
                 "limite": limite,
                 "tipo": tipo,
-                "dataEmissaoInicial": fmt(date_start),
-                "dataEmissaoFinal": fmt(date_end),
+                "dataEmissaoInicial": fmt(date_start, "00:00:00"),
+                "dataEmissaoFinal": fmt(date_end, "23:59:59"),
             }
             params.update(kwargs)
 
