@@ -13,6 +13,7 @@ class auth():
     # Limites oficiais Bling: 3 req/s e 120.000 req/dia por conta
     _RATE_LIMIT_PER_SECOND = 3
     _RATE_LIMIT_DAILY = 120_000
+    _JWT_HEADER = {'enable-jwt': '1'}
 
     def __init__(self, access_token="", client_id="", client_secret="", print_error=True):
         self.access_token = access_token
@@ -115,7 +116,8 @@ class auth():
         headers = {
             'Content-Type': 'application/x-www-form-urlencoded',
             'Accept': '1.0',
-            'Authorization': f'Basic {credentials_b64}'
+            'Authorization': f'Basic {credentials_b64}',
+            **self._JWT_HEADER,
         }
 
         data = {
@@ -175,7 +177,8 @@ class auth():
         headers = {
             'Content-Type': 'application/x-www-form-urlencoded',
             'Accept': '1.0',
-            'Authorization': f'Basic {credentials_b64}'
+            'Authorization': f'Basic {credentials_b64}',
+            **self._JWT_HEADER,
         }
 
         data = {
@@ -283,8 +286,9 @@ class auth():
         req_headers = headers if headers != None else {}
         req_data = data if data != None else {}
 
-        # Usar formato Bearer para OAuth tokens
+        # Usar formato Bearer para OAuth tokens (JWT exige enable-jwt em toda requisição autenticada)
         if self.access_token != "" and self.access_token != None:
+            req_headers.update(self._JWT_HEADER)
             if self.access_token.startswith('Bearer '):
                 req_headers['Authorization'] = self.access_token
             else:
